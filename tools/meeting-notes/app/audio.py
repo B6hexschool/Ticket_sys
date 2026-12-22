@@ -86,7 +86,7 @@ def to_wav(source: Path, target: Path) -> None:
         ["ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
          "-i", str(source), "-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE),
          "-c:a", "pcm_s16le", str(target)],
-        capture_output=True, text=True,
+        capture_output=True,
     )
     if result.returncode != 0 or not target.exists():
         raise AudioError("無法讀取這個音檔，請確認檔案沒有損壞。")
@@ -227,7 +227,7 @@ def to_wav(source: Path, target: Path) -> None:
         ["ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe",
          "-i", str(source), "-map", "0:a:0", "-ac", "1", "-ar", str(SAMPLE_RATE),
          "-c:a", "pcm_s16le", str(target)],
-        capture_output=True, text=True,
+        capture_output=True,
     )
     if result.returncode != 0 or not target.exists():
         raise AudioError("無法讀取這個音檔，請確認檔案沒有損壞。")

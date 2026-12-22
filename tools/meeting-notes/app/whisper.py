@@ -22,7 +22,7 @@ PUNCTUATION = str.maketrans({"﹐": "，", ",": "，", "﹑": "、", "﹔": "；
 class Whisper:
     def __init__(self, model_path: str, threads: int | None = None):
         self._model_path = model_path
-        self._threads = threads or os.cpu_count() or 1
+        self._threads = threads or int(os.environ.get("WHISPER_THREADS", 0)) or os.cpu_count() or 1
         self._model = None
         self._opencc = OpenCC("s2twp")
 

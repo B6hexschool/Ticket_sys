@@ -288,4 +288,10 @@ async function resume() {
   }
 }
 
+// 在自己電腦啟動時，launch.py 會用網址的 # 帶入密碼；這部分不會傳到伺服器
+const local = location.hash.match(/^#local=([\w-]+)$/);
+if (local) {
+  store.set('password', local[1]);
+  history.replaceState(null, '', location.pathname);
+}
 if (encodeToken()) resume(); else show('login');

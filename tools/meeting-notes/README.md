@@ -19,16 +19,16 @@ Gemini 金鑰由使用者在網頁的「設定」輸入，只存在自己瀏覽�
 
 分軌錄音會用檔名（`1-使用者.flac`）當講者。Whisper 不會分辨講者，單一混音檔的每一行都標成「錄音」。
 
-## 本機執行
+## 在自己的電腦執行（Windows）
 
-Docker：
+需要 Python 3.13 以上與 ffmpeg，並把 `ggml-small-q5_1.bin` 放在這個資料夾或上一層資料夾。
 
-```sh
-docker build -t meeting-notes .
-docker run -p 127.0.0.1:8080:8080 -e APP_PASSWORD=自己訂的密碼 meeting-notes
-```
+雙擊 `start.bat`。第一次會安裝套件，之後會直接打開瀏覽器。用完關掉黑色視窗就會停止。
 
-不用 Docker 的話，需要 Python 3.13 與 ffmpeg，並用 `WHISPER_MODEL` 指定模型檔：
+- 只有這台電腦連得到（綁定 127.0.0.1）。密碼自動產生並存在 `.local-password`，不必輸入。
+- 網址固定是 `http://127.0.0.1:8765`，換瀏覽器會看不到之前的會議與金鑰。
+
+開發時：
 
 ```sh
 pip install -r requirements-dev.txt
@@ -36,7 +36,7 @@ APP_PASSWORD=... WHISPER_MODEL=路徑/ggml-small-q5_1.bin uvicorn app.main:app
 python -m pytest
 ```
 
-## 部署到 Google Cloud Run
+## 部署到 Google Cloud Run（選用）
 
 用和 Gemini 金鑰**不同**的 Google Cloud 專案。Cloud Run 需要綁定計費帳戶。
 
@@ -58,7 +58,6 @@ python -m pytest
 ## 限制
 
 - 25 分鐘、三人分軌的會議實測約需 2,500 vCPU 秒，4 核心約 11 分鐘，記憶體約 500 MB。
-
 - Gemini 免費方案的內容會被 Google 用來改進產品。
 - 音檔處理完就刪除。結果只存在瀏覽器，換裝置看不到，重要的會議請下載。
 - 伺服器重新啟動時，進行中的工作會中斷，要重新上傳。
