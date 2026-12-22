@@ -15,7 +15,8 @@ MAX_TOKENS = 200
 
 # 同一小段文字連續出現六次以上，代表模型卡在迴圈，後面的話會漏掉
 LOOP = re.compile(r"(.{1,12}?)\1{5,}")
-PUNCTUATION = str.maketrans({"﹐": "，", ",": "，", "﹑": "、", "?": "？", "!": "！"})
+PUNCTUATION = str.maketrans({"﹐": "，", ",": "，", "﹑": "、", "﹔": "；", "?": "？", "!": "！",
+                             "\ufffd": None})  # 最後一個是輸出被截斷時留下的半個字
 
 
 class Whisper:
