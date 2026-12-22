@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>會議記錄工具</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <h1>會議記錄工具</h1>
+  <button id="logout" class="link" hidden>登出</button>
+</div></header>
+
+<main class="wrap">
+  <p id="notice" role="alert" hidden></p>
+
+  <form id="login" class="narrow" hidden>
+    <label for="password">密碼</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button class="primary">進入</button>
+  </form>
+
+  <div id="home" class="columns" hidden>
+    <form id="upload">
+      <label id="drop" for="files">
+        <strong>把會議音檔拖到這裡，或點一下選檔</strong>
+        <span>可以直接放 Craig 下載的 zip，或一次選多個分軌檔</span>
+      </label>
+      <input id="files" type="file" multiple class="offscreen"
+        accept=".zip,.flac,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.webm,.mp4,.wma,.mka,info.txt">
+      <ul id="chosen"></ul>
+      <div class="row">
+        <div><label for="title">會議名稱</label><input id="title" maxlength="100" placeholder="團隊專題會議紀錄"></div>
+        <div><label for="date">日期</label><input id="date" type="date"></div>
+      </div>
+      <p class="hint">Craig 的 zip 內有開始時間，日期可以留空。</p>
+      <details>
+        <summary>名稱對照與議題（選填，會記住）</summary>
+        <label for="names">與會者帳號、稱呼與專有名詞</label>
+        <textarea id="names" rows="4" maxlength="5000" placeholder="user_1234 是小明&#10;綠界、藍新、Webhook"></textarea>
+        <label for="agenda">要逐項對照的議題</label>
+        <textarea id="agenda" rows="4" maxlength="10000" placeholder="D1 主辦角色如何取得&#10;D2 開放幾個場次"></textarea>
+      </details>
+      <button class="primary" id="start" disabled>開始轉換</button>
+    </form>
+    <section>
+      <h2>之前的會議</h2>
+      <ul id="history"></ul>
+      <p class="hint" id="empty">還沒有會議。轉好的結果會存在這個瀏覽器。</p>
+    </section>
+  </div>
+
+  <section id="working" class="narrow" hidden aria-live="polite">
+    <h2 id="step">上傳中</h2>
+    <progress id="bar" max="1" value="0"></progress>
+    <p class="hint">完成前請保持這個分頁開啟。免費額度有速度限制，較長的會議會自動等待。</p>
+    <button id="cancel">取消</button>
+  </section>
+
+  <section id="result" hidden>
+    <button id="back" class="link">← 回到首頁</button>
+    <h2 id="name"></h2>
+    <div class="toolbar">
+      <div role="tablist">
+        <button role="tab" id="tab-minutes" aria-controls="panel" aria-selected="true">會議記錄</button>
+        <button role="tab" id="tab-transcript" aria-controls="panel" aria-selected="false">逐字稿</button>
+      </div>
+      <button id="edit">編輯</button>
+      <button id="copy">複製</button>
+      <button id="download">下載</button>
+      <button id="redo">重寫會議記錄</button>
+    </div>
+    <div id="panel" role="tabpanel">
+      <article id="view"></article>
+      <textarea id="editor" aria-label="編輯內容" hidden></textarea>
+    </div>
+  </section>
+</main>
+<script src="/static/vendor/marked.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
