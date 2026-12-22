@@ -1,6 +1,15 @@
 # 會議記錄工具
 
-在瀏覽器上傳會議音檔，得到逐字稿與會議記錄。用 Gemini API 聽打與整理，部署在雲端，不需要開自己的電腦跑模型。
+在瀏覽器上傳會議音檔，得到逐字稿與會議記錄。
+
+- **逐字稿**：伺服器用 whisper.cpp 跑 `ggml-small-q5_1.bin`，再用 OpenCC 轉成台灣繁體。錄音不會傳給第三方 AI。
+- **會議記錄**：瀏覽器把逐字稿文字直接傳給 Gemini 整理。
+
+## 金鑰放在哪裡
+
+Gemini 金鑰由使用者在網頁的「設定」輸入，只存在自己瀏覽器的 localStorage，直接傳給 Google。伺服器、部署平台的環境變數、映像檔與記錄裡都沒有這把金鑰。頁面的 Content-Security-Policy 只允許連回本站與 Gemini。
+
+伺服器上唯一的機密是 `APP_PASSWORD`，用來擋住陌生人使用主機的運算資源。
 
 ## 使用方式
 
@@ -8,33 +17,46 @@
 2. 需要的話填會議名稱、名稱對照和要逐項對照的議題，瀏覽器會記住。
 3. 完成後可以編輯、複製、下載。改過逐字稿後可以按「重寫會議記錄」。
 
-分軌錄音會用檔名（`1-使用者.flac`）當講者。單一混音檔由模型分辨講者，長會議前後的「講者A」可能不是同一人。
-
-## 部署到 Render
-
-`render.yaml` 要放在 repo 根目錄。在 Render 建立 Blueprint 並選這個 repo，填入兩個環境變數：
-
-| 變數 | 說明 |
-| --- | --- |
-| `GEMINI_API_KEY` | 在 [Google AI Studio](https://aistudio.google.com/apikey) 申請 |
-| `APP_PASSWORD` | 自己訂，進網站時輸入。請用不容易猜的長密碼 |
-| `GEMINI_MODELS` | 選填，依序嘗試的模型，預設 `gemini-3.8-flash,gemini-3.6-flash` |
-| `MAX_UPLOAD_MB` | 選填，單次上傳上限，預設 500 |
+分軌錄音會用檔名（`1-使用者.flac`）當講者。Whisper 不會分辨講者，單一混音檔的每一行都標成「錄音」。
 
 ## 本機執行
 
-需要 Python 3.13 與 ffmpeg。
+Docker：
+
+```sh
+docker build -t meeting-notes .
+docker run -p 127.0.0.1:8080:8080 -e APP_PASSWORD=自己訂的密碼 meeting-notes
+```
+
+不用 Docker 的話，需要 Python 3.13 與 ffmpeg，並用 `WHISPER_MODEL` 指定模型檔：
 
 ```sh
 pip install -r requirements-dev.txt
-GEMINI_API_KEY=... APP_PASSWORD=... uvicorn app.main:app --reload
+APP_PASSWORD=... WHISPER_MODEL=路徑/ggml-small-q5_1.bin uvicorn app.main:app
 python -m pytest
 ```
 
+## 部署到 Google Cloud Run
+
+用和 Gemini 金鑰**不同**的 Google Cloud 專案。Cloud Run 需要綁定計費帳戶。
+
+1. 先設費用上限：Billing 的 Budgets & alerts，建立 budget 時選 Spend cap enforcement，範圍選這個專案與 Cloud Run。上限會有延遲，不是絕對的保證。
+2. Cloud Run 建立服務，選擇從 GitHub repo 持續部署，建置方式選 Dockerfile。
+3. 設定：
+
+| 項目 | 值 | 原因 |
+| --- | --- | --- |
+| Region | us-central1 | 免費額度以這一區的價格計算 |
+| Authentication | 允許公開存取 | 由網站自己的密碼把關 |
+| Billing | Instance-based | 聽打在背景執行，請求結束後仍需要 CPU |
+| CPU／記憶體 | 4 vCPU／4 GiB | 檔案系統也佔用記憶體 |
+| 最少／最多執行個體 | 0／1 | 工作狀態在記憶體，也限制最高用量 |
+| 環境變數 | `APP_PASSWORD` | 用不容易猜的長密碼，不要和其他網站共用 |
+
+選填的環境變數：`MAX_UPLOAD_MB`（單次上傳上限，預設 500）。
+
 ## 限制
 
-- Gemini 免費方案的內容會被 Google 用來改進產品，付費方案不會。不適合公開的會議請用付費方案。
-- 免費額度有速度與每日上限，程式會自動等待，或換用下一個模型。
-- 音檔處理完就刪除。結果只存在瀏覽器的 localStorage，換裝置看不到，重要的會議請下載。
-- 工作狀態放在記憶體，伺服器重新啟動時，進行中的工作會中斷，要重新上傳。
-- Render 免費方案閒置 15 分鐘會休眠，下次開啟約需一分鐘。
+- Gemini 免費方案的內容會被 Google 用來改進產品。
+- 音檔處理完就刪除。結果只存在瀏覽器，換裝置看不到，重要的會議請下載。
+- 伺服器重新啟動時，進行中的工作會中斷，要重新上傳。

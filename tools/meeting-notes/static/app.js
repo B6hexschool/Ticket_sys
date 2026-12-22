@@ -1,19 +1,20 @@
 const $ = id => document.getElementById(id);
 const store = {
-  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
+  get(key, fallback = null) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
   remove(key) { localStorage.removeItem(key); },
 };
 const REMEMBERED = ['title', 'names', 'agenda'];
-let files = [], current = null, tab = 'minutes', upload = null, watching = 0;
+const CHUNK = 8 * 1024 * 1024;
+let files = [], current = null, tab = 'minutes', task = null;
 
 class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
 function show(id) {
-  for (const view of ['login', 'home', 'working', 'result']) $(view).hidden = view !== id;
-  $('logout').hidden = id === 'login';
+  for (const view of ['login', 'settings', 'home', 'working', 'result']) $(view).hidden = view !== id;
+  $('nav').hidden = id === 'login' || id === 'working';
 }
 
 function notify(message = '') {
@@ -33,7 +34,10 @@ async function api(path, options = {}) {
   let response;
   try {
     response = await fetch(path, { ...options, headers: { ...options.headers, Authorization: `Bearer ${encodeToken()}` } });
-  } catch { throw new ApiError('連不上伺服器，請檢查網路。', 0); }
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new ApiError('連不上伺服器，請檢查網路。', 0);
+  }
   if (!response.ok) throw new ApiError(detail(await response.text(), response.status), response.status);
   return response.json();
 }
@@ -43,6 +47,7 @@ const encodeToken = () => encodeURIComponent(store.get('password', ''));
 
 function fail(error) {
   if (error.status === 401) {
+    current = null;
     store.remove('password');
     show('login');
   }
@@ -89,68 +94,87 @@ function choose(list) {
   $('start').disabled = !files.length;
 }
 
-/* 上傳與進度 */
-function send(form) {
-  return new Promise((resolve, reject) => {
-    upload = new XMLHttpRequest();
-    upload.open('POST', '/api/jobs');
-    upload.setRequestHeader('Authorization', `Bearer ${encodeToken()}`);
-    upload.upload.onprogress = event => {
-      $('bar').value = event.loaded / event.total;
-      $('step').textContent = event.loaded === event.total ? '伺服器接收中' : `上傳中 ${Math.round(100 * event.loaded / event.total)}%`;
-    };
-    upload.onload = () => upload.status < 300
-      ? resolve(JSON.parse(upload.responseText))
-      : reject(new ApiError(detail(upload.responseText, upload.status), upload.status));
-    upload.onerror = () => reject(new ApiError('上傳中斷，請檢查網路後再試一次。', 0));
-    upload.onabort = () => reject(new ApiError('已取消。', 0));
-    upload.send(form);
-  }).finally(() => { upload = null; });
-}
+/* 轉換流程 */
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function working(step) {
+/** 執行一段可以取消的工作；取消時安靜地回到首頁。 */
+async function run(step, work) {
+  const controller = task = new AbortController();
   notify();
   $('step').textContent = step;
   $('bar').value = 0;
   show('working');
+  try {
+    await work(controller.signal);
+  } catch (error) {
+    store.remove('job');
+    if (current) openMeeting(current); else home();
+    if (!controller.signal.aborted) fail(error);
+  } finally {
+    if (task === controller) task = null;
+  }
 }
 
-async function watch(job, meetingId) {
-  const run = ++watching;
-  store.set('job', { id: job.id, meetingId });
-  let misses = 0;
-  while (run === watching) {
-    if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') return finish(job, meetingId);
-    $('step').textContent = job.step;
-    $('bar').value = job.progress;
-    await new Promise(resolve => setTimeout(resolve, 2500));
-    if (run !== watching) return;
-    try {
-      job = await api(`/api/jobs/${job.id}`);
-      misses = 0;
-    } catch (error) {
-      // 網路短暫中斷時繼續等；伺服器說找不到就停
-      if ([401, 404].includes(error.status) || ++misses > 20) {
-        store.remove('job');
-        home();
-        return fail(error);
+/** 分段上傳。網路不穩時每段最多重試幾次，伺服器會忽略重複的分段。 */
+async function sendFiles(job, signal) {
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  let sent = 0;
+  for (const [index, file] of files.entries()) {
+    let offset = 0;
+    for (let failures = 0; offset < file.size;) {
+      try {
+        const { received } = await api(`/api/jobs/${job.id}/files/${index}?offset=${offset}`, {
+          method: 'PUT', signal, body: file.slice(offset, offset + CHUNK), headers: { 'Content-Type': 'application/octet-stream' },
+        });
+        sent += received - offset;
+        offset = received;
+        failures = 0;
+      } catch (error) {
+        if (signal.aborted || (error.status && error.status < 500) || ++failures > 4) throw error;
+        await pause(1000 * 2 ** failures);
       }
+      $('bar').value = sent / total;
+      $('step').textContent = `上傳中 ${Math.round(100 * sent / total)}%`;
     }
   }
 }
 
-function finish(job, meetingId) {
-  store.remove('job');
-  const previous = store.get('meetings', []).find(m => m.id === meetingId);
-  if (!job.transcript || (previous && job.status !== 'done')) {
-    if (previous) openMeeting(previous); else home();
-    if (job.status === 'failed') notify(job.error);
-    return;
+async function follow(job, meeting, signal) {
+  store.set('job', { id: job.id, meeting });
+  signal.addEventListener('abort', () => api(`/api/jobs/${job.id}`, { method: 'DELETE' }).catch(() => {}));
+  for (let misses = 0; ['uploading', 'queued', 'running'].includes(job.status);) {
+    $('step').textContent = job.step;
+    $('bar').value = job.progress;
+    await pause(2500);
+    signal.throwIfAborted();
+    try {
+      job = await api(`/api/jobs/${job.id}`, { signal });
+      misses = 0;
+    } catch (error) {
+      // 網路短暫中斷時繼續等；伺服器說找不到就停
+      if ([401, 404].includes(error.status) || ++misses > 20) throw error;
+    }
   }
-  // 逐字稿好了但會議記錄失敗時，仍保留逐字稿，之後可以重寫
-  openMeeting({ ...previous, id: meetingId, title: job.title, date: job.date, transcript: job.transcript, minutes: job.minutes, saved: Date.now() });
+  if (job.status !== 'done') throw new Error(job.error || '工作已取消。');
+  // 逐字稿一到手就先存，之後會議記錄失敗也不會白等
+  current = { ...meeting, id: job.id, date: meeting.date || job.facts.date, facts: job.facts, transcript: job.transcript, minutes: '', saved: Date.now() };
   save();
-  if (job.status !== 'done') notify(`逐字稿已完成，但會議記錄沒有寫成。${job.error} 可以按「重寫會議記錄」再試。`);
+  store.remove('job');
+  await minutes(signal);
+}
+
+async function minutes(signal) {
+  const key = store.get('gemini', '');
+  if (!key) {
+    openMeeting(current);
+    return notify('還沒有設定 Gemini 金鑰，所以只有逐字稿。到「設定」填好後，按「重寫會議記錄」。');
+  }
+  $('bar').removeAttribute('value');
+  const { names, agenda } = store.get('settings', {});
+  const text = await writeMinutes({ ...current, names, agenda }, key, { signal, onStep: step => { $('step').textContent = step; } });
+  current = { ...current, minutes: text, saved: Date.now() };
+  openMeeting(current);
+  save();
 }
 
 /* 結果 */
@@ -192,7 +216,15 @@ $('login').onsubmit = async event => {
   store.set('password', $('password').value.trim());
   try { await api('/api/session'); $('password').value = ''; resume(); } catch (error) { fail(error); }
 };
-$('logout').onclick = () => { watching++; upload?.abort(); store.remove('password'); notify(); show('login'); };
+$('logout').onclick = () => { current = null; store.remove('password'); store.remove('gemini'); notify(); show('login'); };
+$('open-settings').onclick = () => { notify(); $('key').value = store.get('gemini', ''); show('settings'); };
+$('settings').onsubmit = event => {
+  event.preventDefault();
+  store.set('gemini', $('key').value.trim());
+  $('key').value = '';
+  if (current) openMeeting(current); else home();
+};
+$('skip').onclick = () => { $('key').value = ''; store.set('gemini', store.get('gemini', '')); if (current) openMeeting(current); else home(); };
 $('files').onchange = event => choose(event.target.files);
 for (const type of ['dragover', 'dragleave', 'drop']) {
   $('drop').addEventListener(type, event => {
@@ -201,27 +233,29 @@ for (const type of ['dragover', 'dragleave', 'drop']) {
     if (type === 'drop') choose(event.dataTransfer.files);
   });
 }
-$('upload').onsubmit = async event => {
+$('upload').onsubmit = event => {
   event.preventDefault();
-  const form = new FormData();
-  for (const key of [...REMEMBERED, 'date']) form.append(key, $(key).value);
-  for (const file of files) form.append('files', file);
-  store.set('settings', Object.fromEntries(REMEMBERED.map(key => [key, $(key).value])));
-  working('上傳中');
-  try {
-    const job = await send(form);
+  store.set('settings', Object.fromEntries(REMEMBERED.map(key => [key, $(key).value.trim()])));
+  const meeting = { title: $('title').value.trim(), date: $('date').value };
+  run('上傳中', async signal => {
+    let job = await api('/api/jobs', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: files.map(({ name, size }) => ({ name, size })) }),
+    });
+    try {
+      await sendFiles(job, signal);
+      job = await api(`/api/jobs/${job.id}/start`, { method: 'POST', signal });
+    } catch (error) {
+      api(`/api/jobs/${job.id}`, { method: 'DELETE' }).catch(() => {});
+      throw error;
+    }
     choose([]);
     $('files').value = '';
     $('date').value = '';
-    await watch(job, job.id);
-  } catch (error) { home(); fail(error); }
+    await follow(job, meeting, signal);
+  });
 };
-$('cancel').onclick = async () => {
-  if (upload) return upload.abort();
-  const job = store.get('job');
-  $('step').textContent = '取消中';
-  if (job) await api(`/api/jobs/${job.id}`, { method: 'DELETE' }).catch(fail);
-};
+$('cancel').onclick = () => { $('step').textContent = '取消中'; task?.abort(); };
 $('back').onclick = home;
 $('tab-minutes').onclick = () => switchTab('minutes');
 $('tab-transcript').onclick = () => switchTab('transcript');
@@ -240,30 +274,18 @@ $('download').onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 };
-$('redo').onclick = async () => {
-  const settings = store.get('settings', {});
-  const { id, transcript, title, date } = current;
-  working('準備中');
-  try {
-    const job = await api('/api/minutes', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ transcript, title: title || '', date: date || '', names: settings.names || '', agenda: settings.agenda || '' }),
-    });
-    await watch(job, id);
-  } catch (error) { show('result'); fail(error); }
-};
+$('redo').onclick = () => run('準備中', minutes);
 
 async function resume() {
   const settings = store.get('settings', {});
   for (const key of REMEMBERED) $(key).value = settings[key] || '';
   home();
   const pending = store.get('job');
-  if (!pending) return;
-  try {
-    const job = await api(`/api/jobs/${pending.id}`);
-    working(job.step);
-    await watch(job, pending.meetingId);
-  } catch (error) { store.remove('job'); fail(error); }
+  if (pending) {
+    run('重新連線', async signal => follow(await api(`/api/jobs/${pending.id}`, { signal }), pending.meeting, signal));
+  } else if (store.get('gemini') === null) {
+    show('settings');
+  }
 }
 
 if (encodeToken()) resume(); else show('login');
